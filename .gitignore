@@ -1,0 +1,46 @@
+# Ambiente virtual
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller (gerado por build_exe.bat)
+build/
+dist/
+*.spec
+
+# Música gerada, índices e testes
+*.mp3
+*.wav
+*.part
+.music_studio_index.json
+exe_out*/
+music_studio_test_*/
+
+# Registos e ficheiros temporários
+*.log
+*.tmp
+err.txt
+out.txt
+
+# FFmpeg local opcional (binário grande; o install.bat usa imageio-ffmpeg)
+ffmpeg/
+ffmpeg.exe
+
+# Editores / sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Segredos
+.env
+.env.*
