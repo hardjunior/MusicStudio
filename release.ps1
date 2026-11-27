@@ -13,7 +13,9 @@ param(
     [switch]$SkipBuild,
     [string]$Notes = ""
 )
-$ErrorActionPreference = "Stop"
+# "Continue": o PyInstaller/pip escrevem progresso em stderr; os erros são validados por código de saída.
+$ErrorActionPreference = "Continue"
+$env:OPENBLAS_NUM_THREADS = "1"
 Set-Location $PSScriptRoot
 $py = ".\.venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { throw "Ambiente .venv em falta. Execute install.bat primeiro." }
@@ -30,6 +32,7 @@ Write-Host "== Release $tag ==" -ForegroundColor Cyan
 if (git status --porcelain) { throw "Há alterações por commitar. Faça commit antes do release." }
 if (git tag -l $tag) { throw "A tag $tag já existe. Aumente APP_VERSION em settings.py." }
 gh auth status | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "gh não está autenticado (gh auth login)." }
 
 # 2. Auto-teste do motor
 Write-Host "A correr auto-teste..." -ForegroundColor Cyan
@@ -77,8 +80,11 @@ As frequências são opções criativas de composição; não têm efeito médic
 "@
 }
 git tag -a $tag -m "Music Studio $tag"
+if ($LASTEXITCODE -ne 0) { throw "git tag falhou." }
 git push origin HEAD
+if ($LASTEXITCODE -ne 0) { throw "git push falhou." }
 git push origin $tag
+if ($LASTEXITCODE -ne 0) { throw "git push da tag falhou." }
 gh release create $tag $zip --title "Music Studio $tag" --notes $Notes --latest
 if ($LASTEXITCODE -ne 0) { throw "A criação do release no GitHub falhou." }
 Remove-Item $zip -ErrorAction SilentlyContinue
