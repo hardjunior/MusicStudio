@@ -27,6 +27,10 @@ def main(argv: list[str]) -> int:
         except Exception:  # noqa: BLE001
             logging.error("Selftest falhou: %s", traceback.format_exc())
             return 1
+    import os
+    from settings import Settings as _S
+    if sys.platform == "win32":
+        os.environ.setdefault("QT_MEDIA_BACKEND", _S.load().audio_backend)
     try:
         from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
@@ -34,12 +38,13 @@ def main(argv: list[str]) -> int:
         return 2
 
     from settings import Settings
-    from interface import QSS, MainWindow, make_icon
+    from interface import MainWindow, build_qss, make_icon
 
     app = QApplication(argv)
     app.setApplicationName("Music Studio")
     app.setStyle("Fusion")
-    app.setStyleSheet(QSS)
+    cfg = Settings.load()
+    app.setStyleSheet(build_qss(cfg.ui_scale))
     app.setWindowIcon(make_icon())
 
     def excepthook(et, ev, tb):

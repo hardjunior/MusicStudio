@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Signal
-from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaPlayer
+from PySide6.QtMultimedia import QAudio, QAudioOutput, QMediaDevices, QMediaPlayer
 
 LOOP_OFF, LOOP_ONE, LOOP_ALL = "off", "one", "all"
 
@@ -26,13 +26,42 @@ class AudioPlayer(QObject):
         self._loop_mode = LOOP_OFF
         self.continuous = True
         self._want_play = False
+        self._device_name = ""          # "" = dispositivo predefinido do Windows (acompanha mudanças)
+        self._audio.setMuted(False)
         self.set_volume(70)
+        self._devices = QMediaDevices(self)
+        self._devices.audioOutputsChanged.connect(self._refresh_device)
 
         self._player.playbackStateChanged.connect(self._on_state)
         self._player.mediaStatusChanged.connect(self._on_status)
         self._player.positionChanged.connect(lambda v: self.positionChanged.emit(int(v)))
         self._player.durationChanged.connect(lambda v: self.durationChanged.emit(int(v)))
         self._player.errorOccurred.connect(self._on_error)
+
+    # ---- dispositivo de saída -------------------------------------------
+    @staticmethod
+    def output_devices() -> list[str]:
+        return [d.description() for d in QMediaDevices.audioOutputs()]
+
+    @staticmethod
+    def default_device_name() -> str:
+        return QMediaDevices.defaultAudioOutput().description()
+
+    @property
+    def device_name(self) -> str:
+        return self._device_name
+
+    def set_output_device(self, name: str) -> None:
+        """name == "" → dispositivo predefinido do sistema (segue as mudanças do Windows)."""
+        self._device_name = name
+        self._refresh_device()
+
+    def _refresh_device(self) -> None:
+        target = QMediaDevices.defaultAudioOutput()
+        if self._device_name:
+            target = next((d for d in QMediaDevices.audioOutputs() if d.description() == self._device_name), target)
+        if self._audio.device().id() != target.id():
+            self._audio.setDevice(target)
 
     # ---- estado ---------------------------------------------------------
     @property

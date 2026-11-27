@@ -57,6 +57,9 @@ class Settings:
     loop_mode: str = "off"      # off | one | all
     continuous: bool = True
     ffmpeg_path: str = ""
+    audio_device: str = ""      # "" = predefinido do Windows
+    ui_scale: int = 90          # tamanho da interface (%)
+    audio_backend: str = "windows"   # windows (nativo) | ffmpeg
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -87,6 +90,9 @@ class Settings:
         self.player_volume = max(0, min(100, int(self.player_volume)))
         self.custom_duration_minutes = max(0.5, min(240.0, float(self.custom_duration_minutes)))
         self.custom_frequency = max(20.0, min(2000.0, float(self.custom_frequency)))
+        self.ui_scale = max(70, min(140, int(self.ui_scale)))
+        if self.audio_backend not in ("windows", "ffmpeg"):
+            self.audio_backend = "windows"
         if self.loop_mode not in ("off", "one", "all"):
             self.loop_mode = "off"
 

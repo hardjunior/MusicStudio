@@ -16,7 +16,7 @@ if errorlevel 1 (
 
 echo.
 echo A criar o executavel (pode demorar alguns minutos) ...
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --noupx --windowed --name MusicStudio ^
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --noupx --windowed --icon assets/music_studio.ico --name MusicStudio ^
   --collect-all imageio_ffmpeg ^
   --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets ^
   --exclude-module PySide6.QtPdf --exclude-module PySide6.Qt3DCore --exclude-module PySide6.QtQuick ^

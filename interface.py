@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import threading
 import traceback
@@ -28,7 +29,7 @@ from settings import (
 
 log = logging.getLogger("music_studio")
 
-QSS = """
+QSS_BASE = """
 * { font-family: "Segoe UI", "Inter", sans-serif; font-size: 10pt; color: #d7e6e8; }
 QMainWindow, QWidget#root { background: #0a1519; }
 QWidget { background: transparent; }
@@ -60,7 +61,7 @@ QPushButton#primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #1
 QPushButton#primary:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #27b8a5, stop:1 #906ef0); }
 QPushButton#primary:disabled { background: #17303a; color: #4f666c; }
 QPushButton#danger:hover { border-color: #e0627c; color: #ff8aa0; }
-QPushButton#transport { padding: 8px 14px; min-width: 64px; }
+QPushButton#transport { padding: 6px 10px; min-width: 56px; }
 QLineEdit, QComboBox, QDoubleSpinBox { background: #0a1519; border: 1px solid #2a5663; border-radius: 7px; padding: 6px 8px; selection-background-color: #7c5cd6; }
 QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus { border-color: #3ddc97; }
 QLineEdit:disabled, QComboBox:disabled, QDoubleSpinBox:disabled { color: #4f666c; border-color: #1d3a44; }
@@ -85,6 +86,15 @@ QFrame#playerbar { background: #0f2229; border: 1px solid #2a5663; border-radius
 QSplitter::handle { background: transparent; }
 QMessageBox, QInputDialog, QFileDialog { background: #0e1d23; }
 """
+
+
+def build_qss(scale: int = 100) -> str:
+    """Folha de estilo com os tamanhos de letra escalados (scale em %)."""
+    k = max(70, min(140, scale)) / 100.0
+    return re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * k:.1f}pt", QSS_BASE)
+
+
+QSS = build_qss(100)
 
 
 def make_icon() -> QIcon:
@@ -172,7 +182,7 @@ class PlayerBar(QFrame):
         for b in (self.btn_play, self.btn_pause, self.btn_resume, self.btn_stop):
             b.setObjectName("transport")
         for b in (self.btn_prev, self.btn_next):
-            b.setFixedWidth(46)
+            b.setFixedWidth(40)
 
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 0)
@@ -203,16 +213,18 @@ class PlayerBar(QFrame):
         mid = QHBoxLayout()
         for b in (self.btn_prev, self.btn_play, self.btn_pause, self.btn_resume, self.btn_stop, self.btn_next):
             mid.addWidget(b)
-        mid.addSpacing(10)
-        mid.addWidget(self.lbl_pos)
-        mid.addWidget(self.slider, 1)
-        mid.addWidget(self.lbl_dur)
-        mid.addSpacing(10)
+        mid.addStretch(1)
         mid.addWidget(self.lbl_vol)
         mid.addWidget(self.vol)
+        seek = QHBoxLayout()
+        seek.addWidget(self.lbl_pos)
+        seek.addWidget(self.slider, 1)
+        seek.addWidget(self.lbl_dur)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setContentsMargins(14, 8, 14, 10)
+        lay.setSpacing(6)
         lay.addLayout(top)
+        lay.addLayout(seek)
         lay.addLayout(mid)
 
         # ligações
@@ -290,8 +302,9 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.setWindowTitle(f"{APP_NAME} – Ambient, Relaxation & Instrumental Generator")
         self.setWindowIcon(make_icon())
-        self.resize(1240, 860)
-        self.setMinimumSize(980, 700)
+        avail = QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1240, int(avail.width() * 0.88)), min(860, int(avail.height() * 0.88)))
+        self.setMinimumSize(820, 520)
 
         self.library = Library(settings.output_dir, settings.ffmpeg_path)
         self.player = AudioPlayer(self)
@@ -340,6 +353,11 @@ class MainWindow(QMainWindow):
         self._debounce.timeout.connect(self.refresh_library)
 
         self._apply_settings_to_ui()
+        idx = self.cmb_device.findData(settings.audio_device)
+        self.cmb_device.setCurrentIndex(max(0, idx))
+        self.cmb_backend.setCurrentIndex(max(0, self.cmb_backend.findData(settings.audio_backend)))
+        self.player.set_output_device(self.cmb_device.currentData() or "")
+        self._update_audio_label()
         self._watch_folder()
         self.refresh_library()
         self._update_ffmpeg_status()
@@ -380,6 +398,8 @@ class MainWindow(QMainWindow):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(left)
+        scroll.setMinimumWidth(250)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         # coluna direita: parâmetros
         right = QWidget()
@@ -478,6 +498,7 @@ class MainWindow(QMainWindow):
         right_scroll = QScrollArea()
         right_scroll.setWidgetResizable(True)
         right_scroll.setWidget(right)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         # bloco de geração sempre visível (fora da área com scroll)
         self.chk_autoplay = QCheckBox("Reproduzir automaticamente ao terminar")
@@ -509,9 +530,9 @@ class MainWindow(QMainWindow):
         rcl.setContentsMargins(0, 0, 0, 0)
         rcl.addWidget(right_scroll, 1)
         rcl.addWidget(gen)
-        rcol.setMinimumWidth(400)
+        rcol.setMinimumWidth(300)
 
-        split = QSplitter(Qt.Orientation.Horizontal)
+        split = self.split = QSplitter(Qt.Orientation.Horizontal)
         split.addWidget(scroll)
         split.addWidget(rcol)
         split.setStretchFactor(0, 3)
@@ -591,6 +612,38 @@ class MainWindow(QMainWindow):
         g.addWidget(self.edt_ffmpeg, 0, 0)
         g.addWidget(b, 0, 1)
         g.addWidget(self.lbl_ffmpeg, 1, 0, 1, 2)
+        lay.addWidget(gb)
+
+        gb = QGroupBox("Aspeto")
+        g = QGridLayout(gb)
+        self.cmb_scale = QComboBox()
+        for v in (80, 90, 100, 110, 120):
+            self.cmb_scale.addItem(f"Tamanho da interface: {v}%", v)
+        self.cmb_scale.setCurrentIndex(max(0, self.cmb_scale.findData(self.settings.ui_scale)))
+        self.cmb_scale.currentIndexChanged.connect(self._scale_changed)
+        g.addWidget(self.cmb_scale, 0, 0)
+        lay.addWidget(gb)
+
+        gb = QGroupBox("Áudio do player")
+        g = QGridLayout(gb)
+        self.cmb_device = QComboBox()
+        self.cmb_device.addItem("Predefinido do Windows (recomendado)", "")
+        for name in AudioPlayer.output_devices():
+            self.cmb_device.addItem(name, name)
+        self.cmb_device.currentIndexChanged.connect(self._device_changed)
+        self.cmb_backend = QComboBox()
+        self.cmb_backend.addItem("Windows nativo (recomendado)", "windows")
+        self.cmb_backend.addItem("FFmpeg (alternativo)", "ffmpeg")
+        self.cmb_backend.currentIndexChanged.connect(self._backend_changed)
+        self.lbl_audio = QLabel("")
+        self.lbl_audio.setObjectName("muted")
+        self.lbl_audio.setWordWrap(True)
+        g.addWidget(QLabel("Saída de áudio"), 0, 0)
+        g.addWidget(self.cmb_device, 0, 1)
+        g.addWidget(QLabel("Motor de reprodução"), 1, 0)
+        g.addWidget(self.cmb_backend, 1, 1)
+        g.addWidget(self.lbl_audio, 2, 0, 1, 2)
+        g.setColumnStretch(1, 1)
         lay.addWidget(gb)
 
         gb = QGroupBox("Geração")
@@ -700,6 +753,22 @@ class MainWindow(QMainWindow):
         self.settings.ffmpeg_path = self.edt_ffmpeg.text().strip()
         self.library.ffmpeg_path = self.settings.ffmpeg_path
         self._update_ffmpeg_status()
+
+    def _device_changed(self) -> None:
+        name = self.cmb_device.currentData() or ""
+        self.settings.audio_device = name
+        self.player.set_output_device(name)
+        self._update_audio_label()
+
+    def _backend_changed(self) -> None:
+        self.settings.audio_backend = self.cmb_backend.currentData()
+        self._update_audio_label(restart=True)
+
+    def _update_audio_label(self, restart: bool = False) -> None:
+        txt = f"A tocar em: {self.player.device_name or AudioPlayer.default_device_name()}."
+        if restart:
+            txt += " A mudança de motor aplica-se ao reiniciar a aplicação."
+        self.lbl_audio.setText(txt)
 
     def _update_ffmpeg_status(self) -> None:
         exe = find_ffmpeg(self.settings.ffmpeg_path)
@@ -957,6 +1026,19 @@ class MainWindow(QMainWindow):
     def _player_error(self, msg: str) -> None:
         self.lbl_status.setText("Erro no player — ver mensagem.")
         QMessageBox.warning(self, "Player", msg)
+
+    def resizeEvent(self, ev) -> None:
+        """Layout responsivo: em janelas estreitas as colunas empilham-se."""
+        super().resizeEvent(ev)
+        want = Qt.Orientation.Vertical if self.width() < 0 else Qt.Orientation.Horizontal
+        if hasattr(self, "split") and self.split.orientation() != want:
+            self.split.setOrientation(want)
+            self.split.setSizes([1, 1])
+
+    def _scale_changed(self) -> None:
+        v = int(self.cmb_scale.currentData())
+        self.settings.ui_scale = v
+        QApplication.instance().setStyleSheet(build_qss(v))
 
     def closeEvent(self, ev) -> None:
         if self._is_generating():
