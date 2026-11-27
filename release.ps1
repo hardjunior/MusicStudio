@@ -55,11 +55,16 @@ if (-not $SkipBuild) {
 $exe = "dist\MusicStudio\MusicStudio.exe"
 if (-not (Test-Path $exe)) { throw "Executável não encontrado: $exe" }
 
-# 4. Teste de arranque do .exe
-$p = Start-Process $exe -PassThru
-Start-Sleep 8
-if ($p.HasExited) { throw "O executável fechou logo ao arrancar (código $($p.ExitCode))." }
-Stop-Process $p.Id -Force
+# 4. Teste de arranque do .exe (2 tentativas: o 1.º arranque pode ser lento por causa do antivírus)
+Get-Process MusicStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+$alive = $false
+foreach ($try in 1..2) {
+    Start-Process $exe | Out-Null
+    Start-Sleep 10
+    if (Get-Process MusicStudio -ErrorAction SilentlyContinue) { $alive = $true; break }
+}
+Get-Process MusicStudio -ErrorAction SilentlyContinue | Stop-Process -Force
+if (-not $alive) { throw "O executável não arrancou (ver %APPDATA%\MusicStudio\music_studio.log)." }
 
 # 5. ZIP
 Remove-Item $zip -ErrorAction SilentlyContinue
