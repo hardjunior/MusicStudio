@@ -11,6 +11,7 @@
 param(
     [string]$Version,
     [switch]$SkipBuild,
+    [switch]$Resume,   # retoma um release cuja tag já foi criada/enviada mas o release no GitHub falhou
     [string]$Notes = ""
 )
 # "Continue": o PyInstaller/pip escrevem progresso em stderr; os erros são validados por código de saída.
@@ -30,7 +31,7 @@ Write-Host "== Release $tag ==" -ForegroundColor Cyan
 
 # 1. Pré-verificações
 if (git status --porcelain) { throw "Há alterações por commitar. Faça commit antes do release." }
-if (git tag -l $tag) { throw "A tag $tag já existe. Aumente APP_VERSION em settings.py." }
+if (-not $Resume -and (git tag -l $tag)) { throw "A tag $tag já existe. Aumente APP_VERSION em settings.py." }
 gh auth status | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "gh não está autenticado (gh auth login)." }
 
@@ -62,7 +63,9 @@ Stop-Process $p.Id -Force
 
 # 5. ZIP
 Remove-Item $zip -ErrorAction SilentlyContinue
-Compress-Archive -Path "dist\MusicStudio" -DestinationPath $zip -CompressionLevel Optimal
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory((Resolve-Path "dist\MusicStudio").Path, "$PWD\$zip", [IO.Compression.CompressionLevel]::Optimal, $true)
+if ((Get-Item $zip).Length -lt 10MB) { throw "O ZIP ficou vazio ou truncado." }
 $mb = [math]::Round((Get-Item $zip).Length / 1MB)
 Write-Host "ZIP criado: $zip ($mb MB)" -ForegroundColor Green
 
@@ -79,8 +82,10 @@ Para correr a partir do código: ``install.bat`` e depois ``run.bat``.
 As frequências são opções criativas de composição; não têm efeito médico ou terapêutico.
 "@
 }
-git tag -a $tag -m "Music Studio $tag"
-if ($LASTEXITCODE -ne 0) { throw "git tag falhou." }
+if (-not $Resume) {
+    git tag -a $tag -m "Music Studio $tag"
+    if ($LASTEXITCODE -ne 0) { throw "git tag falhou." }
+}
 git push origin HEAD
 if ($LASTEXITCODE -ne 0) { throw "git push falhou." }
 git push origin $tag
