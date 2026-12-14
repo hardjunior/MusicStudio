@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Music Studio"
 APP_FULL_NAME = "MUSIC STUDIO – Ambient, Relaxation & Instrumental Generator"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 DURATION_PRESETS = [1, 5, 10, 15, 20, 30, 45, 60]          # minutos
 FREQUENCY_PRESETS = [174, 396, 432, 528, 639, 741, 852]     # Hz

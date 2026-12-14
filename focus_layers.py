@@ -118,6 +118,8 @@ KITS = {
                   kick=(150, 48, 0.26, 0.15), hat_lev=0.32, clap=True, snare_lev=0.6),
     "techno": dict(k="x...x...x...x...", s="....x.......x...", h="x.x.x.x.x.x.x.x.",
                    kick=(170, 45, 0.28, 0.35), hat_lev=0.28, clap=True),
+    "edm": dict(k="x...x...x...x...", s="....x.......x...", h="x.o.x.o.x.o.x.o.",
+                kick=(165, 46, 0.24, 0.25), hat_lev=0.30, clap=True, snare_lev=0.65),
     "power": dict(k="x..x..x...x..x..", s="....x.......x...", h="x.x.x.x.x.x.x.x.",
                   kick=(190, 44, 0.30, 0.55), hat_lev=0.30, clap=True, snare_lev=0.7),
     "hardcore": dict(k="x...x...x...x...", s="....x.......x...", h="x.x.x.x.x.x.x.x.",
@@ -210,8 +212,128 @@ class BassLayer(mg.EventLayer):
         return self.level / p if p > 1e-9 else 0.0
 
 
-mg.LAYER_KINDS.update({"brainbeat": BrainBeatLayer, "beat": BeatLayer, "bass": BassLayer})
-mg.LAYER_LABELS.update({"brainbeat": "batida binaural/isocrónica", "beat": "bateria", "bass": "baixo"})
+# ---------------------------------------------------------------------------
+# Harmonia: acordes, arpejos, stabs, Rhodes e piano em progressões
+# ---------------------------------------------------------------------------
+CHORDS = {"maj": (0, 4, 7), "min": (0, 3, 7), "maj7": (0, 4, 7, 11), "min7": (0, 3, 7, 10), "dom7": (0, 4, 7, 10)}
+PROGS = {
+    "minor_epic": [(0, "min"), (8, "maj"), (3, "maj"), (10, "maj")],     # i – VI – III – VII
+    "major_pop": [(0, "maj"), (7, "maj"), (9, "min"), (5, "maj")],       # I – V – vi – IV
+    "lofi": [(2, "min7"), (7, "dom7"), (0, "maj7"), (9, "min7")],        # ii – V – I – vi
+    "calm": [(0, "maj7"), (9, "min7"), (5, "maj7"), (7, "dom7")],
+}
+
+
+class LeadLayer(mg.EventLayer):
+    """Acordes em progressão tocados como arpejo, stab ou comping, em 16 passos sincronizados com a bateria.
+
+    timbre: saw (supersaw curta, EDM), rhodes (piano elétrico FM, lo-fi) ou piano.
+    """
+    tail_s = 3.0
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.next_t = 0.5 * self.sr
+
+    def setup(self, prog="minor_epic", pattern="x.x.x.x.x.x.x.x.", mode="arp", timbre="saw", lo=130.0,
+              hi=260.0, len_steps=1.5, bars_per_chord=2, swing=0.0, pluck=3.0):
+        self.prog, self.pattern, self.mode, self.timbre = PROGS[prog], pattern, mode, timbre
+        self.len_steps, self.bpc, self.swing, self.pluck = len_steps, bars_per_chord, swing, pluck
+        self.tonic = fold_frequency(self.ctx.freqs[0], lo, hi)
+        self.step = 60.0 / self.ctx.bpm / 4.0
+        self.i = 0
+
+    def _chord(self, bar):
+        semi, typ = self.prog[(bar // self.bpc) % len(self.prog)]
+        base = self.tonic * 2 ** (semi / 12.0)
+        return [base * 2 ** (iv / 12.0) for iv in CHORDS[typ]]
+
+    def _saw(self, f, d, vel):
+        n = int(d * self.sr)
+        t = np.arange(n) / self.sr
+        h_max = max(1, min(14, int(6000 / f)))
+        out = np.zeros((n, 2))
+        for c, det in ((0, 2 ** (-7 / 1200)), (1, 2 ** (7 / 1200))):
+            ph = self.rng.uniform(0, TWO_PI)
+            y = np.zeros(n)
+            for h in range(1, h_max + 1):
+                y += np.sin(TWO_PI * f * det * h * t + ph * h) / h * np.exp(-t * (h - 1) * self.pluck)
+            out[:, c] = y
+        env = (1 - np.exp(-t / 0.004)) * np.exp(-t / (d * 0.9))
+        return taper(out * env[:, None] * vel, self.sr, min(0.04, d / 3))
+
+    def _rhodes(self, f, d, vel):
+        n = int(d * self.sr)
+        t = np.arange(n) / self.sr
+        y = np.sin(TWO_PI * f * t + 1.3 * np.exp(-t / 0.3) * np.sin(TWO_PI * f * t)) * np.exp(-t / 0.9)
+        y += 0.15 * np.sin(TWO_PI * 7.1 * f * t) * np.exp(-t / 0.05)
+        y *= (1 - np.exp(-t / 0.003)) * vel
+        pan = self.rng.uniform(-0.35, 0.35)
+        l, r = np.cos((pan + 1) * np.pi / 4), np.sin((pan + 1) * np.pi / 4)
+        return taper(np.stack([y * l, y * r], axis=1), self.sr, min(0.1, d / 3))
+
+    def _piano(self, f, d, vel):
+        y = mg.piano_tone(f, self.sr, vel, self.rng, dur=d, decay=2.0).astype(np.float64)
+        pan = self.rng.uniform(-0.3, 0.3)
+        l, r = np.cos((pan + 1) * np.pi / 4), np.sin((pan + 1) * np.pi / 4)
+        return np.stack([y * l, y * r], axis=1)
+
+    def make_event(self):
+        k = self.i
+        s, bar = k % 16, k // 16
+        self.i += 1
+        gap = self.step * (1 + self.swing) if s % 2 == 0 else self.step * (1 - self.swing)
+        if self.pattern[s] != "x":
+            return np.zeros((1, 2)), gap
+        chord = self._chord(bar)
+        vel = float(self.rng.uniform(0.75, 1.0))
+        if self.mode == "arp":
+            seq = chord + [f * 2 for f in chord]
+            seq = seq + seq[-2:0:-1]
+            freqs = [seq[k % len(seq)]]
+        else:
+            freqs = chord
+        d = min(self.step * self.len_steps, self.tail_s - 0.2)
+        voice = {"saw": self._saw, "rhodes": self._rhodes, "piano": self._piano}[self.timbre]
+        wave_ = None
+        for f in freqs:
+            w = voice(f, d, vel)
+            wave_ = w if wave_ is None else wave_ + w
+        return wave_, gap
+
+    def calibrate(self):
+        p = max(float(np.max(np.abs(self.make_event()[0]))) for _ in range(32))
+        return self.level / p if p > 1e-9 else 0.0
+
+
+class SweepLayer(mg.Layer):
+    """Riser de ruído que sobe até ao início do «drop» (termina em ``end_bar`` de cada ciclo)."""
+
+    def setup(self, cycle=32, bars=4, end_bar=8, hp=3000.0):
+        from audio_engine import ColorNoise, SOSFilter, design_sos
+        self.noise = ColorNoise("white", self.rng, sr=self.sr)
+        self.filt = SOSFilter(design_sos(self.sr, hp=hp))
+        self.cycle, self.bars, self.end_bar = cycle, bars, end_bar
+        self.bar_s = 240.0 / self.ctx.bpm
+
+    def raw(self, s0, n):
+        y = self.filt(self.noise(n))
+        t = np.arange(s0, s0 + n, dtype=np.float64) / self.sr - 0.5
+        ph = np.mod(t / self.bar_s, self.cycle)
+        x = np.clip((ph - (self.end_bar - self.bars)) / self.bars, 0.0, 1.0)
+        x[ph > self.end_bar] = 0.0
+        return y * (x ** 2.2)[:, None]
+
+    def calibrate(self):
+        y = self.filt(self.noise(4 * self.sr))[self.sr // 2:]
+        rms = float(np.sqrt(np.mean(y ** 2)))
+        return self.level / rms if rms > 1e-9 else 0.0
+
+
+mg.LAYER_KINDS.update({"brainbeat": BrainBeatLayer, "beat": BeatLayer, "bass": BassLayer,
+                       "lead": LeadLayer, "sweep": SweepLayer})
+mg.LAYER_LABELS.update({"brainbeat": "batida binaural/isocrónica", "beat": "bateria", "bass": "baixo",
+                        "lead": "acordes/arpejos", "sweep": "riser"})
 
 # ---------------------------------------------------------------------------
 # Ambientes
@@ -219,6 +341,23 @@ mg.LAYER_LABELS.update({"brainbeat": "batida binaural/isocrónica", "beat": "bat
 L = mg.L
 CAT_FOCUS, CAT_ENERGY = "Foco e Trabalho", "Treino e Energia"
 _MINOR = mg.MINOR_PENTA
+
+# arranjo: 8 secções de 4 compassos (intro, build, drop, drop, breakdown, build, drop, drop)
+ARR_BEAT, ARR_BASS = "99991999", "09990999"
+ARR_LEAD, ARR_PAD = "05990599", "55559555"
+
+
+def _edm(key, name, desc, bpm, prog, kit, lead_pat, bright_drive):
+    return mg.Environment(key, name, CAT_ENERGY, desc, 432, bpm, 0.3, (
+        L("beat", level=0.34, kit=kit, arr=ARR_BEAT),
+        L("bass", level=0.26, pattern=".x.x.x.x.x.x.x.x", drive=bright_drive, arr=ARR_BASS, duck=0.7),
+        L("lead", level=0.20, prog=prog, mode="arp", timbre="saw", pattern=lead_pat, len_steps=1.6,
+          arr=ARR_LEAD, duck=0.55),
+        L("lead", level=0.10, prog=prog, mode="chord", timbre="saw", pattern="x.......x.......", lo=130,
+          hi=260, len_steps=7, bars_per_chord=2, arr=ARR_LEAD, duck=0.5),
+        L("pad", level=0.07, chord=(1, 1.5), lo=130, hi=260, arr=ARR_PAD, duck=0.4),
+        L("sweep", level=0.08, cycle=16, bars=4, end_bar=8, hp=2500)))
+
 
 _NEW = [
     mg.Environment("concentracao", "Concentração", CAT_FOCUS,
@@ -231,20 +370,25 @@ _NEW = [
                        L("beat", level=0.07, kit="minimal"),
                        L("synth", level=0.07, rest=0.5, step=1.0, decay=1.2, lo=200, hi=400))),
     mg.Environment("estudo", "Estudo e Leitura", CAT_FOCUS,
-                   "Piano calmo, ruído castanho baixo e batida alfa (10 Hz) suave.",
+                   "Piano suave em acordes lentos sobre pad e ruído castanho, sem bateria, para ler e estudar.",
                    432, 60, 0.45, (
-                       L("pad", level=0.07, chord=(1, 1.5, 2)),
-                       L("piano", level=0.18, rest=0.3),
-                       L("brainbeat", level=0.045, evolve=0.0, mode="binaural", carrier=200, beat=10),
+                       L("lead", level=0.16, prog="calm", mode="arp", timbre="piano", pattern="x...x...x...x...",
+                         len_steps=6, bars_per_chord=2, lo=110, hi=220),
+                       L("lead", level=0.07, prog="calm", mode="chord", timbre="piano",
+                         pattern="x...............", len_steps=14, bars_per_chord=2, lo=110, hi=220),
+                       L("pad", level=0.07, chord=(1, 1.5, 2), depth=0.4),
+                       L("brainbeat", level=0.04, evolve=0.0, mode="binaural", carrier=200, beat=10),
                        L("noise", level=0.04, color="brown", lp=600))),
     mg.Environment("trabalho", "Trabalho Produtivo", CAT_FOCUS,
-                   "Lo-fi suave com piano, pad quente e pulso constante para manter o ritmo.",
+                   "Lo-fi com piano elétrico em acordes de jazz, baixo suave, batida com swing e crepitar de vinil.",
                    432, 84, 0.4, (
                        L("beat", level=0.14, kit="lofi"),
-                       L("piano", level=0.15, rest=0.2, chord_p=0.3, octaves=(1, 2)),
-                       L("pad", level=0.07, chord=(1, 1.5)),
-                       L("synth", level=0.06, rest=0.4, step=1.0, decay=1.5),
-                       L("noise", level=0.02, color="pink", lp=3000))),
+                       L("bass", level=0.14, pattern="x.....x...x.....", drive=0.0, lo=41, hi=82, length=2.4,
+                         arr="99999999"),
+                       L("lead", level=0.17, prog="lofi", mode="chord", timbre="rhodes",
+                         pattern="x.....x.......x.", len_steps=4, bars_per_chord=2, swing=0.18, lo=130, hi=260),
+                       L("pad", level=0.05, chord=(1, 1.5)),
+                       L("noise", level=0.012, color="pink", band=(3000, 9000)))),
     mg.Environment("foco_gamma", "Foco Intenso (40 Hz)", CAT_FOCUS,
                    "Pulso isocrónico a 40 Hz com ruído violeta — funciona em colunas.",
                    432, 60, 0.25, (
@@ -262,44 +406,35 @@ _NEW = [
                        L("synth", level=0.08, rest=0.4),
                        L("piano", level=0.10, rest=0.35))),
     mg.Environment("lofi", "Lo-Fi Chill", CAT_FOCUS,
-                   "Batida lo-fi com swing, piano jazzístico, crepitar de vinil e ruído suave.",
-                   432, 80, 0.35, (
-                       L("beat", level=0.16, kit="lofi"),
-                       L("piano", level=0.20, rest=0.2, chord_p=0.35, octaves=(1, 2)),
+                   "Batida lo-fi, piano elétrico melódico em arpejo lento, baixo redondo e vinil.",
+                   432, 76, 0.35, (
+                       L("beat", level=0.15, kit="lofi"),
+                       L("bass", level=0.13, pattern="x.....x.....x...", drive=0.0, length=2.4),
+                       L("lead", level=0.15, prog="lofi", mode="arp", timbre="rhodes",
+                         pattern="x.x...x.x.....x.", len_steps=2.5, bars_per_chord=2, swing=0.2, lo=130, hi=260),
                        L("pad", level=0.05, chord=(1, 1.5)),
                        L("noise", level=0.012, color="pink", band=(3000, 9000)),
                        L("drops", level=0.006, density=10, f0=5000, q=2))),
-    mg.Environment("ginastica", "Ginástica", CAT_ENERGY,
-                   "House a 126 BPM com baixo, arpejos e pad para treinos moderados.",
-                   432, 126, 0.3, (
-                       L("beat", level=0.30, kit="house"),
-                       L("bass", level=0.20, pattern="..x...x...x...x.", drive=0.3),
-                       L("synth", level=0.12, step=0.5, scale=_MINOR, bright=0.6, decay=0.8, dur=2.0, rest=0.2),
-                       L("pad", level=0.06, chord=(1, 1.5), lo=130, hi=260))),
-    mg.Environment("cardio", "Cardio / Corrida", CAT_ENERGY,
-                   "Techno a 140 BPM, baixo pulsante e stabs de synth para ritmo constante.",
-                   432, 140, 0.25, (
-                       L("beat", level=0.32, kit="techno"),
-                       L("bass", level=0.22, pattern=".x.x.x.x.x.x.x.x", drive=0.4),
-                       L("synth", level=0.12, step=0.5, scale=_MINOR, bright=0.8, decay=0.5, dur=1.5,
-                         rest=0.3, echo=False),
-                       L("pad", level=0.05, chord=(1, 1.5)))),
-    mg.Environment("hardcore", "Hardcore", CAT_ENERGY,
-                   "Kick distorcido a 175 BPM, baixo rolante e stabs agressivos. Volume alto — cuidado.",
-                   432, 175, 0.2, (
-                       L("beat", level=0.40, kit="hardcore"),
-                       L("bass", level=0.25, pattern=".xxx.xxx.xxx.xxx", drive=0.8, length=1.0),
-                       L("synth", level=0.14, step=0.25, scale=_MINOR, bright=0.9, decay=0.4, dur=1.2,
-                         rest=0.15, echo=False, lo=130, hi=260),
-                       L("noise", level=0.012, color="white", hp=6000, evolve=0.2))),
-    mg.Environment("energia", "Energia Matinal", CAT_ENERGY,
-                   "House luminoso a 112 BPM, arpejos maiores e pássaros para começar o dia.",
-                   528, 112, 0.35, (
-                       L("beat", level=0.26, kit="house"),
-                       L("bass", level=0.16, pattern="x...x..x..x.x...", drive=0.2),
-                       L("synth", level=0.14, step=0.5, bright=0.5, decay=1.0, dur=3.0, rest=0.2),
-                       L("pad", level=0.07, chord=(1, 1.25, 1.5, 2)),
-                       L("birds", level=0.08, gap=(5, 12)))),
+    _edm("ginastica", "Ginástica (EDM 128 BPM)",
+         "EDM de treino a 128 BPM: kick de quatro por compasso, baixo com side-chain, arpejo, build-up e drop.",
+         128, "major_pop", "edm", "x.x.x.x.x.x.x.x.", 0.35),
+    _edm("cardio", "Cardio / Corrida (138 BPM)",
+         "EDM intenso a 138 BPM, estrutura intro → build → drop → breakdown, para treino de cardio contínuo.",
+         138, "minor_epic", "edm", "x.xxx.x.x.xxx.x.", 0.5),
+    mg.Environment("hardcore", "Hardcore (172 BPM)", CAT_ENERGY,
+                   "Kick distorcido a 172 BPM, baixo rolante, stabs de acordes e risers. Volume alto — cuidado.",
+                   432, 172, 0.2, (
+                       L("beat", level=0.40, kit="hardcore", arr=ARR_BEAT),
+                       L("bass", level=0.26, pattern=".xxx.xxx.xxx.xxx", drive=0.85, length=1.0,
+                         arr=ARR_BASS, duck=0.6),
+                       L("lead", level=0.20, prog="minor_epic", mode="chord", timbre="saw",
+                         pattern="x..x..x...x..x..", len_steps=2.0, bars_per_chord=2, lo=130, hi=260,
+                         arr=ARR_LEAD, duck=0.5),
+                       L("sweep", level=0.09, cycle=16, bars=4, end_bar=8, hp=2500),
+                       L("noise", level=0.010, color="white", hp=6000, evolve=0.2))),
+    _edm("energia", "Energia Matinal (122 BPM)",
+         "EDM luminoso a 122 BPM em tom maior, arpejo brilhante e batida suave para começar o dia.",
+         122, "major_pop", "house", "x.x.x.x.x.x.x.x.", 0.2),
 ]
 
 for _env in _NEW:

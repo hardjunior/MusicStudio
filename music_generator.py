@@ -63,11 +63,13 @@ class Layer:
     scales = False          # o nível acompanha a intensidade
 
     def __init__(self, ctx: Ctx, rng: np.random.Generator, level: float = 0.1,
-                 wet: bool | None = None, evolve: float = 0.3, **params):
+                 wet: bool | None = None, evolve: float = 0.3, arr: str | None = None,
+                 arr_bars: int = 4, duck: float = 0.0, **params):
         self.ctx, self.sr, self.rng = ctx, ctx.sr, rng
         self.level = level * (ctx.texture if self.scales else 1.0)
         self.wet = self.wet_default if wet is None else wet
         self.evolve = evolve
+        self.arr, self.arr_bars, self.duck = arr, arr_bars, duck
         self.evo = [(rng.uniform(45, 110), rng.random()), (rng.uniform(90, 210), rng.random())]
         self.gain = 1.0
         self.setup(**params)
@@ -90,7 +92,32 @@ class Layer:
             env = 1.0 - self.evolve * (0.6 * slow_lfo(s0, n, self.sr, p1, f1)
                                        + 0.4 * slow_lfo(s0, n, self.sr, p2, f2))
             y = y * env[:, None]
+        if self.arr or self.duck > 0:
+            y = y * self.groove_env(s0, n)[:, None]
         return y
+
+    def groove_env(self, s0: int, n: int) -> np.ndarray:
+        """Arranjo por secções (arr: 1 dígito 0-9 por secção de arr_bars compassos) e side-chain
+        (duck) sincronizados com a grelha da bateria (começa aos 0,5 s)."""
+        beat = 60.0 / self.ctx.bpm
+        bar = 4.0 * beat
+        g = 256
+        gi = np.arange(s0 // g, (s0 + n) // g + 2, dtype=np.float64) * g
+        t = gi / self.sr - 0.5
+        env = np.ones_like(t)
+        if self.arr:
+            sec = self.arr_bars * bar
+            levels = np.array([int(c) / 9.0 for c in self.arr])
+            pos = t / sec
+            idx = np.floor(pos).astype(int)
+            frac = pos - idx
+            cur, nxt = levels[idx % len(levels)], levels[(idx + 1) % len(levels)]
+            ramp = beat / sec                                   # transição de 1 tempo antes da secção seguinte
+            x = np.clip((frac - (1.0 - ramp)) / ramp, 0.0, 1.0)
+            env *= cur + (nxt - cur) * (x * x * (3.0 - 2.0 * x))
+        if self.duck > 0:
+            env *= 1.0 - self.duck * np.exp(-(np.mod(t, beat) / beat) * 5.0)
+        return np.interp(np.arange(s0, s0 + n, dtype=np.float64), gi, env)
 
 
 class NoiseLayer(Layer):
