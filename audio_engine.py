@@ -146,16 +146,29 @@ _PINK_A = np.array([1.0, -2.494956002, 2.017265875, -0.522189400])
 class ColorNoise:
     """Gerador de ruído branco/rosa/castanho em streaming (estéreo descorrelacionado)."""
 
-    def __init__(self, color: str, rng: np.random.Generator, channels: int = 2):
-        if color not in ("white", "pink", "brown"):
+    COLORS = ("white", "pink", "brown", "blue", "violet", "grey")
+
+    def __init__(self, color: str, rng: np.random.Generator, channels: int = 2, sr: int = 44100):
+        if color not in self.COLORS:
             raise ValueError(f"Cor de ruído desconhecida: {color}")
         self.color, self.rng, self.channels = color, rng, channels
-        self.zi = {"white": None, "pink": np.zeros((3, channels)), "brown": np.zeros((1, channels))}[color]
+        self.zi = {"white": None, "pink": np.zeros((3, channels)), "brown": np.zeros((1, channels)),
+                   "blue": np.zeros((1, channels)), "violet": np.zeros((2, channels)), "grey": None}[color]
+        # cinzento: branco com ênfase 1,5–6 kHz (aproximação da curva de igual sonoridade)
+        self._grey = SOSFilter(design_sos(sr, band=(1500.0, 6000.0)), channels) if color == "grey" else None
 
     def __call__(self, n: int) -> np.ndarray:
         w = self.rng.standard_normal((n, self.channels))
         if self.color == "white":
             return w
+        if self.color == "grey":
+            return w + 2.5 * self._grey(w)
+        if self.color == "blue":
+            y, self.zi = lfilter([1.0, -1.0], [1.0], w, axis=0, zi=self.zi)
+            return y
+        if self.color == "violet":
+            y, self.zi = lfilter([1.0, -2.0, 1.0], [1.0], w, axis=0, zi=self.zi)
+            return y
         if self.color == "pink":
             y, self.zi = lfilter(_PINK_B, _PINK_A, w, axis=0, zi=self.zi)
         else:

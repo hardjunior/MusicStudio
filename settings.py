@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Music Studio"
 APP_FULL_NAME = "MUSIC STUDIO – Ambient, Relaxation & Instrumental Generator"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 DURATION_PRESETS = [1, 5, 10, 15, 20, 30, 45, 60]          # minutos
 FREQUENCY_PRESETS = [174, 396, 432, 528, 639, 741, 852]     # Hz
@@ -58,6 +58,11 @@ class Settings:
     continuous: bool = True
     ffmpeg_path: str = ""
     audio_device: str = ""      # "" = predefinido do Windows
+    brain_enabled: bool = False
+    brain_band: str = "alpha"
+    brain_custom: float = 10.0
+    brain_mode: str = "binaural"      # binaural | isochronic
+    brain_level: int = 50
     ui_scale: int = 90          # tamanho da interface (%)
     audio_backend: str = "windows"   # windows (nativo) | ffmpeg
 
@@ -90,6 +95,10 @@ class Settings:
         self.player_volume = max(0, min(100, int(self.player_volume)))
         self.custom_duration_minutes = max(0.5, min(240.0, float(self.custom_duration_minutes)))
         self.custom_frequency = max(20.0, min(2000.0, float(self.custom_frequency)))
+        self.brain_custom = max(0.5, min(60.0, float(self.brain_custom)))
+        self.brain_level = max(0, min(100, int(self.brain_level)))
+        if self.brain_mode not in ("binaural", "isochronic"):
+            self.brain_mode = "binaural"
         self.ui_scale = max(70, min(140, int(self.ui_scale)))
         if self.audio_backend not in ("windows", "ffmpeg"):
             self.audio_backend = "windows"

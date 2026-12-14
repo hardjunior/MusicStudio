@@ -97,7 +97,7 @@ class NoiseLayer(Layer):
     scales = True
 
     def setup(self, color="pink", lp=None, hp=None, band=None, order=2, am=0.0, am_period=20.0):
-        self.noise = ColorNoise(color, self.rng)
+        self.noise = ColorNoise(color, self.rng, sr=self.sr)
         self.filt = SOSFilter(design_sos(self.sr, lp=lp, hp=hp, band=band, order=order))
         self.am, self.am_period = am, am_period
         self.am_ph = self.rng.random(2)
@@ -264,7 +264,7 @@ class EventLayer(Layer):
             off = max(int(self.next_t - s0), 0)
             m = min(len(wave_), len(buf) - off)
             buf[off: off + m] += wave_[:m]
-            self.next_t += max(gap, 0.25) * self.sr
+            self.next_t += max(gap, 0.02) * self.sr
         self.carry = buf[n: n + self.tail].copy()
         return buf[:n]
 
@@ -332,15 +332,15 @@ class SynthLayer(EventLayer):
     tail_s = 10.0
 
     def setup(self, lo=260.0, hi=520.0, octaves=(1, 2), scale=PENTATONIC, rest=0.25,
-              decay=1.8, bright=0.35, step=0.5):
+              decay=1.8, bright=0.35, step=0.5, dur=5.0, echo=True):
         self.walker = ScaleWalker(self.ctx, self.rng, lo, hi, octaves, scale)
         self.beat = 60.0 / self.ctx.bpm
         self.rest, self.decay, self.bright, self.step = rest, decay, bright, step
+        self.dur, self.echo = dur, echo
 
     def make_event(self):
         f = self.walker.next(self.now, steps=(-2, -1, 1, 1, 2, 3))
-        dur = 5.0
-        n = int(dur * self.sr)
+        n = int(self.dur * self.sr)
         t = np.arange(n, dtype=np.float32) / self.sr
         env = (1 - np.exp(-t / 0.025)) * np.exp(-t / self.decay)
         chans = []
@@ -354,7 +354,7 @@ class SynthLayer(EventLayer):
         delay = int(self.beat * 0.75 * self.sr)
         total = np.zeros((n + 3 * delay, 2))
         total[:n] += wave_
-        for k in range(1, 4):                                    # eco ping-pong
+        for k in range(1, 4 if self.echo else 1):                # eco ping-pong
             seg = wave_[:, ::-1] if k % 2 else wave_
             total[k * delay: k * delay + n] += seg * (0.5 ** k)
         total = taper(total, self.sr, 0.6)
@@ -585,6 +585,7 @@ class GenerationSpec:
     volume: float = 0.8              # 0.05..1
     intensity: float = 0.5           # 0..1
     frequencies: list | None = None  # None = automático (por ambiente)
+    brain_beat: dict | None = None   # {"mode","beat","carrier","level"} — camada binaural/isocrónica opcional
     export_wav: bool = False
     name: str = ""
     seed: int | None = None
@@ -622,6 +623,13 @@ class Composition:
                 self.layers.append(build_layer(kind, params, ctx, idx))
                 idx += 1
             revs.append(env.reverb)
+        if spec.brain_beat:
+            bb = dict(spec.brain_beat)
+            ctx = Ctx(spec.sample_rate, spec.intensity, (432.0,), 60.0, seed)
+            self.layers.append(build_layer("brainbeat", dict(
+                level=float(bb.get("level", 0.06)), evolve=0.0, mode=bb.get("mode", "binaural"),
+                beat=float(bb.get("beat", 10.0)), carrier=float(bb.get("carrier", 200.0))), ctx, idx))
+            idx += 1
         self.rev_mix = float(np.mean(revs)) if revs else 0.0
         self.has_wet = any(l.wet for l in self.layers) and self.rev_mix > 0.01
         self.reverb = StereoReverb(spec.sample_rate, 2.0 + 3.0 * self.rev_mix, seed=seed % 100000) if self.has_wet else None
@@ -679,6 +687,8 @@ def validate_spec(spec: GenerationSpec) -> None:
         raise AudioError("A frequência de amostragem deve ser 44,1 kHz ou 48 kHz.")
     if spec.frequencies is not None and not spec.frequencies:
         raise AudioError("Selecione pelo menos uma frequência ou use o modo automático.")
+    if spec.brain_beat and not (0.5 <= float(spec.brain_beat.get("beat", 10)) <= 60):
+        raise AudioError("A batida binaural deve estar entre 0,5 Hz e 60 Hz.")
     if spec.frequencies and any(not (20 <= f <= 2000) for f in spec.frequencies):
         raise AudioError("As frequências devem estar entre 20 Hz e 2000 Hz.")
 
@@ -795,3 +805,6 @@ def generate(spec: GenerationSpec, progress=None, cancel: threading.Event | None
     progress(1.0, "Concluído.")
     return GenerationResult(stem, mp3, wav, spec.duration_s, list(spec.environments), labels, seed,
                             time.monotonic() - t_start)
+
+
+import focus_layers  # noqa: E402,F401  (regista camadas e ambientes de foco/treino)

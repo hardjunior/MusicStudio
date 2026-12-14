@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from audio_engine import AudioError, Cancelled, find_ffmpeg
 from library import Library, LibraryError, Track
+from focus_layers import BRAIN_BANDS
 from music_generator import CATEGORIES, ENVIRONMENTS, GenerationSpec, format_duration, generate
 from player import LOOP_ALL, LOOP_OFF, LOOP_ONE, AudioPlayer
 from settings import (
@@ -463,6 +464,39 @@ class MainWindow(QMainWindow):
         g.addWidget(self.lbl_intensity, 1, 2)
         rl.addWidget(gb)
 
+        gb = QGroupBox("Batidas binaurais / isocrónicas (opcional)")
+        g = QGridLayout(gb)
+        self.chk_brain = QCheckBox("Adicionar camada de batida à mistura")
+        self.chk_brain.toggled.connect(self._brain_changed)
+        self.cmb_band = QComboBox()
+        for key, (label, _hz) in BRAIN_BANDS.items():
+            self.cmb_band.addItem(label, key)
+        self.cmb_band.currentIndexChanged.connect(self._brain_changed)
+        self.spin_beat = QDoubleSpinBox()
+        self.spin_beat.setRange(0.5, 60.0)
+        self.spin_beat.setDecimals(1)
+        self.spin_beat.setSuffix(" Hz")
+        self.cmb_brain_mode = QComboBox()
+        self.cmb_brain_mode.addItem("Binaural (use auscultadores)", "binaural")
+        self.cmb_brain_mode.addItem("Isocrónico (funciona em colunas)", "isochronic")
+        self.sld_brain, self.lbl_brain = self._slider(0, 100)
+        d = QLabel("Opção criativa de composição sonora, sem efeito médico ou terapêutico comprovado. "
+                   "A batida binaural só se percebe com auscultadores estéreo.")
+        d.setObjectName("disclaimer")
+        d.setWordWrap(True)
+        g.addWidget(self.chk_brain, 0, 0, 1, 3)
+        g.addWidget(QLabel("Banda"), 1, 0)
+        g.addWidget(self.cmb_band, 1, 1)
+        g.addWidget(self.spin_beat, 1, 2)
+        g.addWidget(QLabel("Modo"), 2, 0)
+        g.addWidget(self.cmb_brain_mode, 2, 1, 1, 2)
+        g.addWidget(QLabel("Nível"), 3, 0)
+        g.addWidget(self.sld_brain, 3, 1)
+        g.addWidget(self.lbl_brain, 3, 2)
+        g.addWidget(d, 4, 0, 1, 3)
+        g.setColumnStretch(1, 1)
+        rl.addWidget(gb)
+
         gb = QGroupBox("Qualidade e exportação")
         g = QGridLayout(gb)
         self.cmb_bitrate = QComboBox()
@@ -689,6 +723,12 @@ class MainWindow(QMainWindow):
         self.cmb_bitrate.setCurrentIndex(max(0, self.cmb_bitrate.findData(s.bitrate)))
         self.cmb_rate.setCurrentIndex(max(0, self.cmb_rate.findData(s.sample_rate)))
         self.chk_wav.setChecked(s.export_wav)
+        self.chk_brain.setChecked(s.brain_enabled)
+        self.cmb_band.setCurrentIndex(max(0, self.cmb_band.findData(s.brain_band)))
+        self.spin_beat.setValue(s.brain_custom)
+        self.cmb_brain_mode.setCurrentIndex(max(0, self.cmb_brain_mode.findData(s.brain_mode)))
+        self.sld_brain.setValue(s.brain_level)
+        self._brain_changed()
         self.edt_name.setText(s.track_name)
         self.edt_dir.setText(s.output_dir)
         self.chk_autoplay.setChecked(s.autoplay_after_generation)
@@ -712,9 +752,32 @@ class MainWindow(QMainWindow):
         s.bitrate = int(self.cmb_bitrate.currentData())
         s.sample_rate = int(self.cmb_rate.currentData())
         s.export_wav = self.chk_wav.isChecked()
+        s.brain_enabled = self.chk_brain.isChecked()
+        s.brain_band = self.cmb_band.currentData()
+        if s.brain_band == "custom":
+            s.brain_custom = self.spin_beat.value()
+        s.brain_mode = self.cmb_brain_mode.currentData()
+        s.brain_level = self.sld_brain.value()
         s.track_name = self.edt_name.text()
         s.autoplay_after_generation = self.chk_autoplay.isChecked()
         s.ffmpeg_path = self.edt_ffmpeg.text().strip()
+
+    def _brain_changed(self) -> None:
+        on = self.chk_brain.isChecked()
+        band = self.cmb_band.currentData()
+        if band != "custom":
+            self.spin_beat.setValue(BRAIN_BANDS[band][1])
+        for w in (self.cmb_band, self.cmb_brain_mode, self.sld_brain):
+            w.setEnabled(on)
+        self.spin_beat.setEnabled(on and band == "custom")
+
+    def _brain_spec(self) -> dict | None:
+        s = self.settings
+        if not s.brain_enabled:
+            return None
+        beat = s.brain_custom if s.brain_band == "custom" else BRAIN_BANDS[s.brain_band][1]
+        return dict(mode=s.brain_mode, beat=beat, carrier=200.0 if s.brain_mode == "binaural" else 220.0,
+                    level=0.03 + 0.09 * s.brain_level / 100.0)
 
     def _set_all_envs(self, on: bool) -> None:
         for cb in self.env_checks.values():
@@ -799,7 +862,8 @@ class MainWindow(QMainWindow):
         return GenerationSpec(
             environments=envs, duration_s=minutes * 60.0, output_dir=s.output_dir, sample_rate=s.sample_rate,
             bitrate=s.bitrate, volume=s.volume / 100.0, intensity=s.intensity / 100.0, frequencies=freqs,
-            export_wav=s.export_wav, name=s.track_name, ffmpeg=s.ffmpeg_path)
+            export_wav=s.export_wav, name=s.track_name, ffmpeg=s.ffmpeg_path,
+            brain_beat=self._brain_spec())
 
     def _is_generating(self) -> bool:
         return self._thread is not None and self._thread.isRunning()
