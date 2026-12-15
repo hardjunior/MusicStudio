@@ -73,6 +73,7 @@ def _kick(sr, f0, f1, decay, drive):
     y = np.sin(TWO_PI * np.cumsum(f) / sr) * np.exp(-t / decay)
     a = int(0.002 * sr)
     y[:a] *= np.linspace(0.0, 1.0, a)
+    y += 0.35 * np.sin(TWO_PI * 1800 * t) * np.exp(-t / 0.004)
     if drive > 0:
         g = 1.0 + drive * 8.0
         y = np.tanh(y * g) / np.tanh(g)
@@ -82,7 +83,8 @@ def _kick(sr, f0, f1, decay, drive):
 def _hat(sr, dur, rng):
     n = int(dur * sr)
     t = np.arange(n) / sr
-    y = np.diff(rng.standard_normal(n + 1)) * np.exp(-t / (dur / 5.0))
+    metal = sum(np.sign(np.sin(TWO_PI * 205.3 * r * t)) for r in (2.0, 3.0, 4.16, 5.43, 6.79, 8.21))
+    y = (np.diff(rng.standard_normal(n + 1)) * 0.7 + np.diff(metal, prepend=0.0) * 0.25) * np.exp(-t / (dur / 5.0))
     return taper(y / (np.max(np.abs(y)) + 1e-9), sr, 0.01)
 
 
@@ -118,6 +120,8 @@ KITS = {
                   kick=(150, 48, 0.26, 0.15), hat_lev=0.32, clap=True, snare_lev=0.6),
     "techno": dict(k="x...x...x...x...", s="....x.......x...", h="x.x.x.x.x.x.x.x.",
                    kick=(170, 45, 0.28, 0.35), hat_lev=0.28, clap=True),
+    "funk": dict(k="x..x..x...x..x..", s="....x.......x..x", h="x.x.x.x.x.x.x.x.",
+                 kick=(135, 52, 0.20, 0.1), hat_lev=0.28, snare_lev=0.7, swing=0.08),
     "edm": dict(k="x...x...x...x...", s="....x.......x...", h="x.o.x.o.x.o.x.o.",
                 kick=(165, 46, 0.24, 0.25), hat_lev=0.30, clap=True, snare_lev=0.65),
     "power": dict(k="x..x..x...x..x..", s="....x.......x...", h="x.x.x.x.x.x.x.x.",
@@ -129,13 +133,15 @@ KITS = {
 
 class BeatLayer(mg.EventLayer):
     """Bateria programada em 16 passos; sincronizada com o andamento (BPM) do ambiente."""
-    tail_s = 1.0
+    tail_s = 1.6
 
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.next_t = 0.5 * self.sr          # grelha comum com o baixo
 
-    def setup(self, kit="house"):
+    def setup(self, kit="house", fills=True):
+        self.fills = fills
+        self.crash = _hat(self.sr, 1.4, self.rng)
         self.k = KITS[kit]
         sr, rng = self.sr, self.rng
         self.kick = _kick(sr, *self.k["kick"])
@@ -150,10 +156,18 @@ class BeatLayer(mg.EventLayer):
         k, s = self.k, self.i % 16
         self.i += 1
         buf = np.zeros(int(self.tail_s * self.sr))
+        bar = (self.i - 1) // 16
 
         def put(w, g):
             m = min(len(w), len(buf))
             buf[:m] += w[:m] * g
+
+        if self.fills and s == 0 and bar % 8 == 0 and bar > 0:
+            put(self.crash, 0.55)                                   # prato a cada 8 compassos
+        if self.fills and bar % 4 == 3 and s >= 12:                 # viragem de caixa no fim de cada 4 compassos
+            put(self.snare, 0.45 + 0.15 * (s - 12))
+            if s % 2 == 1:
+                put(self.snare, 0.35)
 
         if k["k"][s] == "x":
             put(self.kick, 1.0)
@@ -180,7 +194,10 @@ class BassLayer(mg.EventLayer):
         super().__init__(*a, **k)
         self.next_t = 0.5 * self.sr
 
-    def setup(self, pattern="..x...x...x...x.", lo=41.0, hi=82.0, drive=0.3, fifth_p=0.0, length=1.6):
+    def setup(self, pattern="..x...x...x...x.", lo=41.0, hi=82.0, drive=0.3, fifth_p=0.0, length=1.6,
+              prog=None, bars_per_chord=2):
+        self.prog = PROGS[prog] if prog else None
+        self.bpc = bars_per_chord
         self.pattern, self.lo, self.hi, self.drive = pattern, lo, hi, drive
         self.fifth_p, self.length = fifth_p, length
         self.step = 60.0 / self.ctx.bpm / 4.0
@@ -190,7 +207,10 @@ class BassLayer(mg.EventLayer):
     def make_event(self):
         s = self.i % 16
         self.i += 1
-        if s == 0:
+        if self.prog and s == 0:
+            semi, _typ = self.prog[((self.i - 1) // 16 // self.bpc) % len(self.prog)]
+            self.cur = fold_frequency(self.ctx.freqs[0] * 2 ** (semi / 12.0), self.lo, self.hi)
+        elif s == 0:
             self.cur = fold_frequency(float(self.rng.choice(self.ctx.freqs)), self.lo, self.hi)
             if self.rng.random() < self.fifth_p:
                 self.cur *= 1.5
@@ -199,7 +219,8 @@ class BassLayer(mg.EventLayer):
         d = self.step * self.length
         n = int(d * self.sr)
         t = np.arange(n) / self.sr
-        y = np.sin(TWO_PI * self.cur * t)
+        y = (np.sin(TWO_PI * self.cur * t) + 0.45 * np.sin(TWO_PI * 2 * self.cur * t)
+             + 0.30 * np.sin(TWO_PI * 3 * self.cur * t) + 0.12 * np.sin(TWO_PI * 4 * self.cur * t))
         if self.drive > 0:
             g = 1.0 + self.drive * 4.0
             y = np.tanh(y * g) / np.tanh(g)
@@ -330,6 +351,41 @@ class SweepLayer(mg.Layer):
         return self.level / rms if rms > 1e-9 else 0.0
 
 
+class MasterChain:
+    """Masterização leve: corte de subgraves, brilho, compressor de «cola» (bombeia com o kick) e saturação."""
+
+    HOP = 64
+
+    def __init__(self, sr, thr=0.30, ratio=4.0, att=0.006, rel=0.14, air=0.30):
+        from audio_engine import SOSFilter, design_sos
+        self.sr, self.thr, self.ratio, self.air = sr, thr, ratio, air
+        self.hp = SOSFilter(design_sos(sr, hp=32.0))
+        self.air_f = SOSFilter(design_sos(sr, hp=4500.0))
+        self.a = float(np.exp(-self.HOP / (sr * att)))
+        self.r = float(np.exp(-self.HOP / (sr * rel)))
+        self.g = 1.0
+
+    def __call__(self, x):
+        n = len(x)
+        x = self.hp(x)
+        x = x + self.air * self.air_f(x)
+        pad = (-n) % self.HOP
+        p = np.abs(np.pad(x, ((0, pad), (0, 0)))).max(axis=1).reshape(-1, self.HOP).max(axis=1)
+        tgt = np.where(p > self.thr, (self.thr / np.maximum(p, 1e-9)) ** (1.0 - 1.0 / self.ratio), 1.0)
+        g, out, g0 = self.g, np.empty(len(tgt)), None
+        for i, t in enumerate(tgt):
+            c = self.a if t < g else self.r
+            g = c * g + (1.0 - c) * t
+            out[i] = g
+        self.g = g
+        gains = np.interp(np.arange(n), (np.arange(len(out)) + 0.5) * self.HOP, out)
+        y = x * gains[:, None]
+        return np.tanh(y * 1.25) / 1.25                              # saturação suave
+
+
+mg.MASTER_FACTORY = MasterChain
+mg.MASTER_KEYS.update({"ginastica", "cardio", "hardcore", "energia", "lofi", "trabalho"})
+
 mg.LAYER_KINDS.update({"brainbeat": BrainBeatLayer, "beat": BeatLayer, "bass": BassLayer,
                        "lead": LeadLayer, "sweep": SweepLayer})
 mg.LAYER_LABELS.update({"brainbeat": "batida binaural/isocrónica", "beat": "bateria", "bass": "baixo",
@@ -345,18 +401,6 @@ _MINOR = mg.MINOR_PENTA
 # arranjo: 8 secções de 4 compassos (intro, build, drop, drop, breakdown, build, drop, drop)
 ARR_BEAT, ARR_BASS = "99991999", "09990999"
 ARR_LEAD, ARR_PAD = "05990599", "55559555"
-
-
-def _edm(key, name, desc, bpm, prog, kit, lead_pat, bright_drive):
-    return mg.Environment(key, name, CAT_ENERGY, desc, 432, bpm, 0.3, (
-        L("beat", level=0.34, kit=kit, arr=ARR_BEAT),
-        L("bass", level=0.26, pattern=".x.x.x.x.x.x.x.x", drive=bright_drive, arr=ARR_BASS, duck=0.7),
-        L("lead", level=0.20, prog=prog, mode="arp", timbre="saw", pattern=lead_pat, len_steps=1.6,
-          arr=ARR_LEAD, duck=0.55),
-        L("lead", level=0.10, prog=prog, mode="chord", timbre="saw", pattern="x.......x.......", lo=130,
-          hi=260, len_steps=7, bars_per_chord=2, arr=ARR_LEAD, duck=0.5),
-        L("pad", level=0.07, chord=(1, 1.5), lo=130, hi=260, arr=ARR_PAD, duck=0.4),
-        L("sweep", level=0.08, cycle=16, bars=4, end_bar=8, hp=2500)))
 
 
 _NEW = [
@@ -415,29 +459,84 @@ _NEW = [
                        L("pad", level=0.05, chord=(1, 1.5)),
                        L("noise", level=0.012, color="pink", band=(3000, 9000)),
                        L("drops", level=0.006, density=10, f0=5000, q=2))),
-    _edm("ginastica", "Ginástica (EDM 128 BPM)",
-         "EDM de treino a 128 BPM: kick de quatro por compasso, baixo com side-chain, arpejo, build-up e drop.",
-         128, "major_pop", "edm", "x.x.x.x.x.x.x.x.", 0.35),
-    _edm("cardio", "Cardio / Corrida (138 BPM)",
-         "EDM intenso a 138 BPM, estrutura intro → build → drop → breakdown, para treino de cardio contínuo.",
-         138, "minor_epic", "edm", "x.xxx.x.x.xxx.x.", 0.5),
-    mg.Environment("hardcore", "Hardcore (172 BPM)", CAT_ENERGY,
-                   "Kick distorcido a 172 BPM, baixo rolante, stabs de acordes e risers. Volume alto — cuidado.",
+    mg.Environment("ginastica", "Ginástica", CAT_ENERGY,
+                   "House de quatro por compasso: baixo em contratempo, acordes sincopados, hi-hat aberto e palmas.",
+                   432, 128, 0.3, (
+                       L("beat", level=0.36, kit="house", arr=ARR_BEAT),
+                       L("bass", prog="major_pop", level=0.28, pattern="..x...x...x...x.", drive=0.35, length=1.4,
+                         arr=ARR_BASS, duck=0.75),
+                       L("lead", level=0.30, prog="major_pop", mode="chord", timbre="saw",
+                         pattern="..x...x..x..x...", len_steps=2.2, bars_per_chord=2, lo=130, hi=260,
+                         arr=ARR_LEAD, duck=0.6),
+                       L("pad", level=0.06, chord=(1, 1.5), lo=130, hi=260, arr=ARR_PAD, duck=0.4),
+                       L("sweep", level=0.08, cycle=16, bars=4, end_bar=8, hp=2500))),
+    mg.Environment("cardio", "Cardio / Corrida", CAT_ENERGY,
+                   "Techno/trance a 138 BPM: kick duro, baixo rolante em semicolcheias com bombeio e arpejo contínuo.",
+                   432, 138, 0.3, (
+                       L("beat", level=0.36, kit="techno", arr=ARR_BEAT),
+                       L("bass", prog="minor_epic", level=0.28, pattern=".xxx.xxx.xxx.xxx", drive=0.55, length=0.95,
+                         arr=ARR_BASS, duck=0.85),
+                       L("lead", level=0.32, prog="minor_epic", mode="arp", timbre="saw",
+                         pattern="xxxxxxxxxxxxxxxx", len_steps=1.2, pluck=6.0, lo=130, hi=260,
+                         arr=ARR_LEAD, duck=0.6),
+                       L("pad", level=0.07, chord=(1, 1.5), lo=130, hi=260, arr=ARR_PAD, duck=0.5),
+                       L("sweep", level=0.10, cycle=16, bars=4, end_bar=8, hp=2500))),
+    mg.Environment("hardcore", "Hardcore", CAT_ENERGY,
+                   "Gabber a 172 BPM: kick distorcido, baixo colado ao kick, stabs de acordes e risers. Volume alto — cuidado.",
                    432, 172, 0.2, (
-                       L("beat", level=0.40, kit="hardcore", arr=ARR_BEAT),
-                       L("bass", level=0.26, pattern=".xxx.xxx.xxx.xxx", drive=0.85, length=1.0,
-                         arr=ARR_BASS, duck=0.6),
-                       L("lead", level=0.20, prog="minor_epic", mode="chord", timbre="saw",
-                         pattern="x..x..x...x..x..", len_steps=2.0, bars_per_chord=2, lo=130, hi=260,
+                       L("beat", level=0.36, kit="hardcore", arr=ARR_BEAT),
+                       L("bass", prog="minor_epic", level=0.28, pattern="x.xxx.xxx.xxx.xx", drive=0.9, length=0.9,
+                         arr=ARR_BASS, duck=0.7),
+                       L("lead", level=0.32, prog="minor_epic", mode="chord", timbre="saw",
+                         pattern="x..x..x...x..x..", len_steps=1.6, bars_per_chord=2, lo=130, hi=260,
                          arr=ARR_LEAD, duck=0.5),
                        L("sweep", level=0.09, cycle=16, bars=4, end_bar=8, hp=2500),
                        L("noise", level=0.010, color="white", hp=6000, evolve=0.2))),
-    _edm("energia", "Energia Matinal (122 BPM)",
-         "EDM luminoso a 122 BPM em tom maior, arpejo brilhante e batida suave para começar o dia.",
-         122, "major_pop", "house", "x.x.x.x.x.x.x.x.", 0.2),
+    mg.Environment("energia", "Energia Funk", CAT_ENERGY,
+                   "Groove funk/disco a 112 BPM: baixo sincopado, piano elétrico em acordes, caixa e hi-hat com swing.",
+                   528, 112, 0.35, (
+                       L("beat", level=0.34, kit="funk"),
+                       L("bass", prog="major_pop", level=0.28, pattern="x..x..x...x.x..x", drive=0.15, length=1.1, fifth_p=0.25),
+                       L("lead", level=0.32, prog="major_pop", mode="chord", timbre="rhodes",
+                         pattern="x.x..x..x.x..x..", len_steps=1.6, bars_per_chord=1, swing=0.08, lo=130, hi=260),
+                       L("lead", level=0.16, prog="major_pop", mode="arp", timbre="piano",
+                         pattern="x.x.x.x.x.x.x.x.", len_steps=2, bars_per_chord=1, lo=260, hi=520),
+                       L("pad", level=0.05, chord=(1, 1.25, 1.5)))),
 ]
 
 for _env in _NEW:
     mg.ENVIRONMENTS[_env.key] = _env
 for _cat in (CAT_FOCUS, CAT_ENERGY):
     mg.CATEGORIES.append((_cat, [e.key for e in _NEW if e.category == _cat]))
+
+
+# ---------------------------------------------------------------------------
+# Enriquecer ambientes existentes com progressões de acordes (melodia com harmonia real)
+# ---------------------------------------------------------------------------
+import dataclasses  # noqa: E402
+
+_EXTRA = {
+    "paz": [L("lead", level=0.10, prog="calm", mode="arp", timbre="piano", pattern="x...x...x...x...",
+              len_steps=8, bars_per_chord=2, lo=110, hi=220)],
+    "harmonia": [L("lead", level=0.10, prog="calm", mode="arp", timbre="rhodes", pattern="x...x...x...x...",
+                   len_steps=7, bars_per_chord=2, lo=110, hi=220)],
+    "relaxamento": [L("lead", level=0.10, prog="major_pop", mode="chord", timbre="piano",
+                      pattern="x...............", len_steps=14, bars_per_chord=2, lo=110, hi=220)],
+    "piano": [L("lead", level=0.14, prog="calm", mode="arp", timbre="piano", pattern="x.x.x.x.x.x.x.x.",
+                len_steps=5, bars_per_chord=2, lo=110, hi=440)],
+    "synth": [L("lead", level=0.10, prog="major_pop", mode="arp", timbre="saw", pattern="x...x...x...x...",
+                len_steps=3, pluck=2.0, bars_per_chord=2, lo=130, hi=260)],
+    "ambient": [L("lead", level=0.08, prog="calm", mode="chord", timbre="rhodes", pattern="x...............",
+                  len_steps=14, bars_per_chord=2, lo=110, hi=220)],
+    "espiritual": [L("lead", level=0.08, prog="calm", mode="chord", timbre="piano", pattern="x...............",
+                     len_steps=14, bars_per_chord=2, lo=110, hi=220)],
+    "cinematico": [L("lead", level=0.10, prog="minor_epic", mode="chord", timbre="saw", pattern="x...............",
+                     len_steps=14, bars_per_chord=2, pluck=0.5, lo=110, hi=220, arr="2468", arr_bars=4)],
+    "concentracao": [L("lead", level=0.08, prog="calm", mode="arp", timbre="rhodes", pattern="x...x...x...x...",
+                       len_steps=6, bars_per_chord=2, lo=110, hi=220)],
+    "criatividade": [L("lead", level=0.09, prog="major_pop", mode="arp", timbre="piano", pattern="x.x...x.x...x...",
+                       len_steps=4, bars_per_chord=2, lo=110, hi=440)],
+}
+for _k, _extra in _EXTRA.items():
+    _e = mg.ENVIRONMENTS[_k]
+    mg.ENVIRONMENTS[_k] = dataclasses.replace(_e, layers=tuple(_e.layers) + tuple(_extra))

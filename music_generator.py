@@ -635,6 +635,10 @@ class GenerationResult:
         return [p for p in (self.mp3, self.wav) if p]
 
 
+MASTER_FACTORY = None          # definido por focus_layers: cadeia de masterização para música de treino
+MASTER_KEYS: set = set()
+
+
 class Composition:
     def __init__(self, spec: GenerationSpec, seed: int, cancel: threading.Event | None = None):
         self.layers: list[Layer] = []
@@ -661,6 +665,8 @@ class Composition:
         self.has_wet = any(l.wet for l in self.layers) and self.rev_mix > 0.01
         self.reverb = StereoReverb(spec.sample_rate, 2.0 + 3.0 * self.rev_mix, seed=seed % 100000) if self.has_wet else None
         self.dc = DCBlocker()
+        self.master = (MASTER_FACTORY(spec.sample_rate)
+                       if MASTER_FACTORY and any(k in MASTER_KEYS for k in spec.environments) else None)
 
     def render(self, s0: int, n: int) -> np.ndarray:
         dry = np.zeros((n, 2))
@@ -672,7 +678,10 @@ class Composition:
                 wet += y
         if wet is not None:
             dry += self.reverb.process(wet) * (self.rev_mix * 1.1)
-        return self.dc(dry).astype(np.float32)
+        dry = self.dc(dry)
+        if self.master is not None:
+            dry = self.master(dry)
+        return dry.astype(np.float32)
 
 
 def format_duration(seconds: float) -> str:

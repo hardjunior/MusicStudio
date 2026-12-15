@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from audio_engine import AudioError, Cancelled, find_ffmpeg
 from library import Library, LibraryError, Track
+from env_picker import EnvPicker
 from focus_layers import BRAIN_BANDS
 from music_generator import CATEGORIES, ENVIRONMENTS, GenerationSpec, format_duration, generate
 from player import LOOP_ALL, LOOP_OFF, LOOP_ONE, AudioPlayer
@@ -379,18 +380,11 @@ class MainWindow(QMainWindow):
         bar.addWidget(b_all)
         bar.addWidget(b_none)
         ll.addLayout(bar)
-        self.env_checks: dict[str, QCheckBox] = {}
-        for cat, keys in CATEGORIES:
-            box = QGroupBox(cat)
-            g = QGridLayout(box)
-            for i, k in enumerate(keys):
-                env = ENVIRONMENTS[k]
-                cb = QCheckBox(env.label)
-                cb.setToolTip(env.summary())
-                cb.toggled.connect(self._update_selection_label)
-                self.env_checks[k] = cb
-                g.addWidget(cb, i // 2, i % 2)
-            ll.addWidget(box)
+        self.picker = EnvPicker(CATEGORIES, ENVIRONMENTS)
+        self.env_checks = self.picker.cards
+        for cb in self.env_checks.values():
+            cb.toggled.connect(self._update_selection_label)
+        ll.addWidget(self.picker)
         self.lbl_selection = QLabel("")
         self.lbl_selection.setObjectName("hint")
         self.lbl_selection.setWordWrap(True)
